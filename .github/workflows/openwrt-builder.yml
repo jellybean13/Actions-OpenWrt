@@ -1,10 +1,11 @@
 #
-# https://github.com/P3TERX/Actions-OpenWrt
+# https://github.com/jellybean13/Actions-OpenWrt
 #
 # File: .github/workflows/openwrt-bulder.yml
-# Description: Build OpenWrt using GitHub Actions
+# Description: Make custom OpenWrt builds using GitHub Actions.
 #
-# Copyright (c) 2019-2024 P3TERX <https://p3terx.com>
+# Copyright (C) 2019-2024 P3TERX <https://p3terx.com>
+# Copyright (C) 2025 jellybean13
 #
 # This is free software, licensed under the MIT License.
 # See /LICENSE for more information.
@@ -17,144 +18,222 @@ on:
   workflow_dispatch:
 
 env:
-  REPO_URL: https://github.com/coolsnowwolf/lede
-  REPO_BRANCH: master
-  FEEDS_CONF: feeds.conf.default
-  CONFIG_FILE: .config
-  DIY_P1_SH: diy-part1.sh
-  DIY_P2_SH: diy-part2.sh
-  UPLOAD_BIN_DIR: false
-  UPLOAD_FIRMWARE: true
-  UPLOAD_RELEASE: true
-  TZ: Asia/Shanghai
+  # A file containing custom feeds.
+  # DO NOT MODIFY unless the target file has been moved, renamed or removed.
+  FEEDS_CONF_FILE: feeds.conf.default
+  # A directory containing files and sometimes directories.
+  # All sub files and directories will override the relevant files and directories of the target OpenWrt source code.
+  # DO NOT MODIFY unless the target directory has been moved, renamed or removed.
+  OVERLAY_DIR: overlay
+  # A directory containing patches.
+  # All patches will be applied to the target OpenWrt source code.
+  # Note: The extension name of all patch files MUST be ".patch".
+  # DO NOT MODIFY unless the target directory has been moved, renamed or removed.
+  PATCHES_DIR: patches
+
+  # Remote repository of OpenWrt.
+  # Default: https://git.openwrt.org/openwrt/openwrt.git
+  REPO_URL: https://git.openwrt.org/openwrt/openwrt.git
+  # Branch/Tag of the remote repository.
+  # Default: openwrt-25.12
+  REPO_BRANCH: openwrt-25.12
+  # The timezone of the building environment.
+  # Default: UTC
+  BUILDING_ENV_TIMEZONE: UTC
+  # Whether to upload OpenWrt firmware artifact.
+  # Default: true
+  UPLOAD_FIRMWARE_ARTIFACT: true
+  # Whether to upload OpenWrt packages (apk) artifact.
+  # Default: true
+  UPLOAD_PACKAGES_ARTIFACT: true
+  # Whether to upload OpenWrt firmware to GitHub releases.
+  # Default: true
+  UPLOAD_TO_GITHUB_RELEASES: true
+  # The number of maximum item that Workflow runs and GitHub releases preserve.
+  # Default: 3
+  MAXIMUM_NUMBER_OF_PRESERVED_ITEMS: 3
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
     - name: Checkout
-      uses: actions/checkout@main
+      if: (!cancelled())
+      uses: actions/checkout@v6
 
-    - name: Initialization environment
+    - name: Initialize building environment
+      id: initialize_environment
+      if: (!cancelled())
       env:
         DEBIAN_FRONTEND: noninteractive
       run: |
-        sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-        sudo docker image prune --all --force
-        sudo -E apt-get -qq update
-        sudo -E apt-get -qq install ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp ninja-build p7zip p7zip-full patch pkgconf python2.7 python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-        sudo -E apt-get -qq autoremove --purge
-        sudo -E apt-get -qq clean
-        sudo timedatectl set-timezone "$TZ"
-        sudo mkdir -p /workdir
-        sudo chown $USER:$GROUPS /workdir
+        sudo timedatectl set-timezone "${BUILDING_ENV_TIMEZONE}"
+        sudo apt update
+        sudo apt -y install build-essential clang flex bison g++ gawk \
+                            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
+                            python3-setuptools rsync swig unzip zlib1g-dev file wget \
+                            qemu-utils
+        sudo apt -y autoremove --purge
+        sudo apt -y clean
+        sudo mkdir -p "/workspace"
+        sudo chown "${USER}:${GROUPS}" "/workspace"
+        echo "status=success" >> "${GITHUB_OUTPUT}"
 
-    - name: Clone source code
-      working-directory: /workdir
-      run: |
-        df -hT $PWD
-        git clone $REPO_URL -b $REPO_BRANCH openwrt
-        ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
-
-    - name: Load custom feeds
-      run: |
-        [ -e $FEEDS_CONF ] && mv $FEEDS_CONF openwrt/feeds.conf.default
-        chmod +x $DIY_P1_SH
-        cd openwrt
-        $GITHUB_WORKSPACE/$DIY_P1_SH
-
-    - name: Update feeds
-      run: cd openwrt && ./scripts/feeds update -a
-
-    - name: Install feeds
-      run: cd openwrt && ./scripts/feeds install -a
-
-    - name: Load custom configuration
-      run: |
-        [ -e files ] && mv files openwrt/files
-        [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
-        chmod +x $DIY_P2_SH
-        cd openwrt
-        $GITHUB_WORKSPACE/$DIY_P2_SH
-
-    - name: Download package
-      id: package
-      run: |
-        cd openwrt
-        make defconfig
-        make download -j8
-        find dl -size -1024c -exec ls -l {} \;
-        find dl -size -1024c -exec rm -f {} \;
-
-    - name: Compile the firmware
-      id: compile
-      run: |
-        cd openwrt
-        echo -e "$(nproc) thread compile"
-        make -j$(nproc) || make -j1 || make -j1 V=s
-        echo "status=success" >> $GITHUB_OUTPUT
-        grep '^CONFIG_TARGET.*DEVICE.*=y' .config | sed -r 's/.*DEVICE_(.*)=y/\1/' > DEVICE_NAME
-        [ -s DEVICE_NAME ] && echo "DEVICE_NAME=_$(cat DEVICE_NAME)" >> $GITHUB_ENV
-        echo "FILE_DATE=_$(date +"%Y%m%d%H%M")" >> $GITHUB_ENV
-
-    - name: Check space usage
-      if: (!cancelled())
+    - name: Check storage usage
+      if: steps.initialize_environment.outputs.status == 'success' && !cancelled()
       run: df -hT
 
-    - name: Upload bin directory
-      uses: actions/upload-artifact@main
-      if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
-      with:
-        name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
-        path: openwrt/bin
+    - name: Clone source code
+      id: clone_source_code
+      if: steps.initialize_environment.outputs.status == 'success' && !cancelled()
+      working-directory: /workspace
+      run: |
+        git clone "${REPO_URL}" -b "${REPO_BRANCH}" "openwrt"
+        ln -sf "/workspace/openwrt" "${GITHUB_WORKSPACE}/openwrt"
+        echo "status=success" >> "${GITHUB_OUTPUT}"
 
-    - name: Organize files
-      id: organize
-      if: env.UPLOAD_FIRMWARE == 'true' && !cancelled()
+    - name: Apply custom feeds
+      id: apply_custom_feeds
+      if: steps.clone_source_code.outputs.status == 'success' && !cancelled()
+      run: |
+        if [ -e "${GITHUB_WORKSPACE}/${OVERLAY_DIR}/${FEEDS_CONF_FILE}" ]; then
+            mv -fv "${GITHUB_WORKSPACE}/${OVERLAY_DIR}/${FEEDS_CONF_FILE}" "openwrt/${FEEDS_CONF_FILE}"
+        else
+            echo "I: No need, there are no custom feeds."
+        fi
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Update the feeds
+      id: update_feeds
+      if: steps.apply_custom_feeds.outputs.status == 'success' && !cancelled()
+      run: |
+        cd "openwrt"
+        "./scripts/feeds" update -a
+        "./scripts/feeds" install -a
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Apply custom overlays
+      id: apply_custom_overlays
+      if: steps.update_feeds.outputs.status == 'success' && !cancelled()
+      run: |
+        if [ -d "${GITHUB_WORKSPACE}/${OVERLAY_DIR}" ]; then
+            cp -rfv "${GITHUB_WORKSPACE}/${OVERLAY_DIR}/." "openwrt"
+        else
+            echo "I: No need, there are no custom overlays."
+        fi
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Apply custom patches
+      id: apply_custom_patches
+      if: steps.apply_custom_overlays.outputs.status == 'success' && !cancelled()
+      run: |
+        PATCHES_FILE_PATH="$(find "${GITHUB_WORKSPACE}/${PATCHES_DIR}" -type f -name "*.patch")"
+        if [ -n "${PATCHES_FILE_PATH}" ]; then
+            echo "${PATCHES_FILE_PATH}" | while IFS= read -r LINE; do
+                patch -d "openwrt" -p1 < "${LINE}"
+            done
+        else
+            echo "I: No need, there are no custom patches."
+        fi
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Refresh the feeds and config options
+      id: refresh_feeds_and_config_options
+      if: steps.apply_custom_patches.outputs.status == 'success' && !cancelled()
+      run: |
+        cd "openwrt"
+        "./scripts/feeds" update -i
+        "./scripts/feeds" install -a
+        make defconfig
+        grep '^CONFIG_TARGET.*DEVICE.*=y' ".config" | sed -r 's/.*DEVICE_(.*)=y/\1/' > "DEVICE_NAME"
+        if [ -s "DEVICE_NAME" ]; then
+            echo "I: The name of the target device is \"$(cat DEVICE_NAME)\"."
+            echo "DEVICE_NAME=$(cat DEVICE_NAME)" >> "${GITHUB_ENV}"
+        fi
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Download required packages
+      id: download_packages
+      if: steps.refresh_feeds_and_config_options.outputs.status == 'success' && !cancelled()
+      run: |
+        cd "openwrt"
+        make -j $(($(nproc)+1)) download clean
+        find dl -size -1024c -exec ls -l {} \;
+        find dl -size -1024c -exec rm -f {} \;
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Compile OpenWrt
+      id: compile_openwrt
+      if: steps.download_packages.outputs.status == 'success' && !cancelled()
+      run: |
+        cd "openwrt"
+        echo "I: Compiling OpenWrt using $(($(nproc)+1)) thread(s)..."
+        make -j $(($(nproc)+1)) world || make -j 1 world || make -j 1 V=s world
+        echo "FILE_DATE=$(date +"%Y%m%d-%H%M%S")" >> "${GITHUB_ENV}"
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Check storage usage
+      if: steps.compile_openwrt.outputs.status == 'success' && !cancelled()
+      run: df -hT
+
+    - name: Organize packages artifact
+      id: organize_packages
+      if: steps.compile_openwrt.outputs.status == 'success' && !cancelled()
+      run: |
+        cd openwrt/bin/targets/*/*/packages
+        echo "PACKAGES_DIR=$PWD" >> "${GITHUB_ENV}"
+        echo "status=success" >> "${GITHUB_OUTPUT}"
+
+    - name: Upload packages artifact
+      uses: actions/upload-artifact@v6
+      if: env.UPLOAD_PACKAGES_ARTIFACT == 'true' && steps.organize_packages.outputs.status == 'success' && !cancelled()
+      with:
+        name: openWrt_packages_${{ env.DEVICE_NAME }}_${{ env.FILE_DATE }}
+        path: ${{ env.PACKAGES_DIR }}
+
+    - name: Organize firmware artifact
+      id: organize_firmware
+      if: steps.compile_openwrt.outputs.status == 'success' && !cancelled()
       run: |
         cd openwrt/bin/targets/*/*
-        rm -rf packages
-        echo "FIRMWARE=$PWD" >> $GITHUB_ENV
-        echo "status=success" >> $GITHUB_OUTPUT
+        rm -rf "packages"
+        echo "FIRMWARE_DIR=$PWD" >> "${GITHUB_ENV}"
+        echo "status=success" >> "${GITHUB_OUTPUT}"
 
-    - name: Upload firmware directory
-      uses: actions/upload-artifact@main
-      if: steps.organize.outputs.status == 'success' && !cancelled()
+    - name: Upload firmware artifact
+      uses: actions/upload-artifact@v6
+      if: env.UPLOAD_FIRMWARE_ARTIFACT == 'true' && steps.organize_firmware.outputs.status == 'success' && !cancelled()
       with:
-        name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
-        path: ${{ env.FIRMWARE }}
+        name: openWrt_firmware_${{ env.DEVICE_NAME }}_${{ env.FILE_DATE }}
+        path: ${{ env.FIRMWARE_DIR }}
 
-    - name: Generate release tag
-      id: tag
-      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
+    - name: Create a new tag for GitHub releases
+      id: create_a_new_tag
+      if: env.UPLOAD_TO_GITHUB_RELEASES == 'true' && steps.organize_firmware.outputs.status == 'success' && !cancelled()
       run: |
-        echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
-        touch release.txt
-        [ ${UPLOAD_GOFILE} = true && ${{ steps.gofile.outputs.url }} ] && echo "🔗 [GoFile](${{ steps.gofile.outputs.url }})" >> release.txt
-        echo "status=success" >> $GITHUB_OUTPUT
+        if [ -n "${DEVICE_NAME}" ]; then
+            echo "release_tag=${DEVICE_NAME}_${FILE_DATE}" >> "${GITHUB_OUTPUT}"
+        else
+            echo "release_tag=${FILE_DATE}" >> "${GITHUB_OUTPUT}"
+        fi
+        touch "release.txt"
+        echo "Based on the branch \"${REPO_BRANCH}\" in the repository \"${REPO_URL}\"." >> "release.txt"
+        echo "status=success" >> "${GITHUB_OUTPUT}"
 
-    - name: Upload firmware to release
-      uses: softprops/action-gh-release@master
-      if: steps.tag.outputs.status == 'success' && !cancelled()
+    - name: Upload firmware to GitHub releases
+      uses: softprops/action-gh-release@v2
+      if: steps.create_a_new_tag.outputs.status == 'success' && !cancelled()
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
-        tag_name: ${{ steps.tag.outputs.release_tag }}
+        tag_name: ${{ steps.create_a_new_tag.outputs.release_tag }}
         body_path: release.txt
-        files: ${{ env.FIRMWARE }}/*
+        files: ${{ env.FIRMWARE_DIR }}/*
 
-    - name: Delete workflow runs
-      uses: Mattraks/delete-workflow-runs@main
+    - name: Remove obsolete Workflow runs
+      uses: igorjs/gh-actions-clean-workflow@v7
+      if: (!cancelled())
       with:
-        retain_days: 0
-        keep_minimum_runs: 2
-
-    - name: Remove old Releases
-      uses: dev-drprasad/delete-older-releases@master
-      if: env.UPLOAD_RELEASE == 'true' && !cancelled()
-      with:
-        keep_latest: 3
-        delete_tags: true
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        runs_older_than: 1
+        runs_to_keep: ${{ env.MAXIMUM_NUMBER_OF_PRESERVED_ITEMS }}
