@@ -1,0 +1,43 @@
+Custom OpenWrt firmware for target "Ruijie RG-EW3200GX PRO".
+
+Changed configurations:
+    Subtarget: Filogic 8x0 (MT798x) --> MT7622
+    Target Profile: AsiaRF AP7622-WH1 --> Ruijie RG-EW3200GX PRO
+    Target Images:
+        [*] erofs
+    Base system:
+        <*> zram-swap
+    Administration:
+        <*> htop
+    Kernel modules:
+        Network Devices:
+            <*> kmod-macvlan
+        Network Support:
+            <*> kmod-bonding
+            <*> kmod-vrf
+    LuCI:
+        Collections:
+            <*> luci-ssl
+        Modules:
+            <*> luci-mod-dashboard
+        Applications:
+            <*> luci-app-uhttpd
+            <*> luci-app-wol
+    Network:
+        File Transfer:
+            <*> curl
+        Routing and Redirection:
+            <*> bird3c
+        SSH:
+            <*> openssh-sftp-server
+        WirelessAPD:
+            wpad-basic-mbedtls --> wpad-mbedtls
+        <*> mtr-json
+        odhcpd-ipv6only --> odhcpd
+        <*> tcpdump-mini
+        <*> udhcpsnoop
+    Utilities:
+        Editors:
+            <*> nano
+        <*> file
+        <*> tree
